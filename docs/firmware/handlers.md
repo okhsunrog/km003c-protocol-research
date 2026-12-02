@@ -350,11 +350,17 @@ the protocol view is in [Device Timebase](../protocol_reference.md#device-timeba
 | `0x0001431e` | AdcQueue dequeue | `handle_get_data` copies up to 128 samples |
 | `0x000429f2` | PdPacket measurement block timestamp | `bl 0x4a00c; str.w r0, [sl, fp]` |
 | `0x0000b39e` | Appends a 4-byte LE timestamp to the PD event byte ring | `bl 0x3f56a`, then four `strb` |
-| `0x0000b418` | PD message record writer | Flag `0x80`/`0xC0` + 4·NDO + 7, timestamp, SOP, wire bytes |
-| `0x0000b548` | Status record writer | Flag `0x45` (`0x05` when its first argument is 0), timestamp, code `(event & 0xf) \| (x << 4)` |
+| `0x0000b418` | PD message record writer `(pd, header, data, tx, sop)` | Flag `0x80`, or `0xC0` when `tx` ≠ 0, + 4·NDO + 7, timestamp, SOP, wire bytes |
+| `0x0001ab9c` | PD receive path (PHY task loop `0x0001aa90`) | Writes every decoded bus message with `tx = 0` |
+| `0x00006614` | PD transmit `(pd, sop)` | Writes the message with `tx = 1` after the transmit-done wait succeeds (SOP/SOP'/SOP'' only); writes status `04`/`05` for Hard/Cable Reset (sop 5/6) |
+| `0x0000b548` | Status record writer `(pd, local, event, x)` | Flag `0x45` when `local` ≠ 0, else `0x05`; timestamp; code `(event & 0xf) \| (x << 4)` |
+| `0x0001ab22` | Transmit retry | Status `45 … 96` when no GoodCRC arrived within 3 ticks |
+| `0x0001ac10` / `0x0001ac2e` / `0x0001ac3e` | Receive results | Status `05 … 04` (Hard Reset), `05 … 05` (Cable Reset), `05 … (e<<4)\|6` (receive error e) |
+| image `0x0006e126` (RAM `0x1fff826f`) | Software BMC receiver | Copied from image `0x0006deb8`; called through "ROM" `0x0000046a` |
+| `0x00017fe4` | SysTick setup | Reload = SystemCoreClock (192 MHz, set at `0x0000220e`) / 1000 (RAM `0x20011640`, initialised data) |
 | `0x000064e4` / `0x0000652a` | Connect / disconnect | Event 1 / 2 with `x` = RAM `0x20004065` |
 | `0x0000b0c4` | CC orientation check | Sets `0x20004065` to 1 or 2 from the CC1/CC2 voltages at `0x20002560 + 0x38/0x3a` |
-| `0x0004ec58` → `0x0001436c` | StartGraph → AdcQueue rate setter | Index masked with `& 3`; `cmp r4, 3; bhi`; writes `0x8000` to the ADC reply's status word |
+| `0x0004ec58` → `0x0001436c` | StartGraph → AdcQueue rate setter | Index masked with `& 3`; `cmp r4, 3; bhi`; writes `0x8000` to the ADC reply's status word (`0x00014402`) and to its temperature field |
 | `0x00051df8` | Per-index rate table | {2, 10, 50, 1000} |
 
 The PD event byte ring lives in the PD object at `0x20004044` (data at
@@ -362,6 +368,18 @@ The PD event byte ring lives in the PD object at `0x20004044` (data at
 copies it into the PdPacket response. The ADC reply copies `0x2c` bytes from
 `0x20002560`, then writes the u16 at `+0x4c` to payload offset 36 and merges
 the two-bit rate from `+0x4e` into payload offset 38.
+
+The AdcQueue ring can repeat samples: when a poll drains it in the same
+millisecond the producer writes, the read index ends one past the write index
+and the next poll returns 63 samples from the oldest slot. See
+[AdcQueue Sample](../protocol_reference.md#adcqueue-sample-20-bytes).
+
+### Unserved GetData bits
+
+`handle_get_data` has no branch for bits such as `0x0004`, `0x0100`, `0x0400`,
+`0x1000` and `0x4000`. On firmware 2.0.7 hardware the reply leaves them out,
+but the last logical packet keeps `next = 1`; a mask of only `0x0004` returns
+a PutData header with no logical packets.
 
 ---
 
@@ -381,7 +399,7 @@ the two-bit rate from `+0x4e` into payload offset 38.
 | 0x0000ced4 | error_map | Error code to response |
 | 0x0004a00c | `get_uptime_ms` | 64-bit millisecond uptime tick |
 | 0x00014180 | AdcQueue producer | Stamps samples with the low tick word |
-| 0x0000b548 | PD status record writer | Connect/disconnect/status records |
+| 0x0000b548 | PD status record writer | Connect, disconnect, reset, retry and receive-error records |
 
 ### Data
 

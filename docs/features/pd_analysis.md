@@ -60,7 +60,7 @@ for the firmware evidence.
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | Size flag: bit 7 set (`0x80`/`0xC0` + 4·NDO + 7) |
+| 0 | 1 | Size flag: bit 7 set; bit 6 set when the meter sent the message itself (`0x80`/`0xC0` + 4·NDO + 7) |
 | 1 | 4 | Timestamp (LE32) |
 | 5 | 1 | SOP type |
 | 6 | N | PD wire bytes |

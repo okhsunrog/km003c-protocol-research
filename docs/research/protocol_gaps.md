@@ -15,11 +15,9 @@ evidence.
 | Command `0x4B` | Shares the memory handler with a `0x98000000` offset | Appears related to stored data | Confirm framing and relation to offline logs |
 | Attribute `0x0020` | V1.9.9 firmware plus framed empty, active, connect/disconnect, and chained hardware responses | Two length-prefixed queues; Type-C states `0x00..0x24`, protocol disabled state `0x00`, receive marker `0x82`, and extended chunk-request marker `0x83` are identified; Type-C code `0x25` and the remaining protocol-engine states stay lossless and unnamed | Recover protocol state names, capture `0x83`, and compare other firmware versions |
 | Attribute `0x0040` | V1.9.9 `TASK_UFCS`, RX/TX producers, and `handle_get_data` | UFCS measurement preamble and variable RX/TX/state event stream | Name four measurements, map all event kinds, and confirm in framed USB traffic |
-| Attribute `0x0004` | Vendor naming and host UI; V1.9.9 `handle_get_data` | Not implemented: no handler, and StartGraph accepts rate indexes 0-3 only | Check other firmware versions if one ever offers 10 kSPS |
-| Device timebase | V1.9.9 writers plus a 600 039-sample capture | One 64-bit ms uptime tick; all timestamps carry its low 32 bits | Resolve the SysTick reload divisor (`0x20011640`) to prove 1 kHz; explain the single 45 ms backward AdcQueue step |
-| PD record flags | V1.9.9 writers `0x0000b418`/`0x0000b548` | Messages use `0x80`/`0xC0` + size; status records `0x45` or `0x05` | Name bit 6 of the message flag and what selects `0x05` |
-| Status record events 4, 5, 6 | V1.9.9 call sites | Written with CC nibble 0, 9 or computed | Identify the firmware events |
-| ADC status word (payload offset 36) | V1.9.9 rate setter; all recorded replies | The rate setter writes `0x8000` | Find other writers and the word's meaning |
+| Attribute `0x0004` | Vendor naming and host UI; V1.9.9 `handle_get_data`; 2.0.7 hardware | Not implemented: no handler, StartGraph accepts rate indexes 0-3 only, and alone it gets an empty reply | Check other firmware versions if one ever offers 10 kSPS |
+| Status record events 4, 5, 6 | V1.9.9 call sites | Hard Reset, Cable Reset, transmit retry `0x96` and receive errors 1-8 are named | Capture a Hard Reset, Cable Reset or receive error to confirm in data |
+| ADC status word (payload offset 36) | V1.9.9 rate setter and reply builder | Constant `0x8000` sentinel | Only direct references and accessor callers were searched; a register-held pointer could still write it |
 
 Settings (`0x0008`) is confirmed to concatenate independently checksummed
 96-byte and 84-byte firmware structures. Its storage boundaries, calibration
@@ -30,6 +28,15 @@ confirmed fields semantically, and preserves everything else as raw block
 data. LogMetadata (`0x0200`) is verified as a catalog of 48-byte entries, and
 settings operation `0x28` appends records to that same catalog. The field at
 `0x10` and final eight reserved bytes remain opaque.
+
+Closed with firmware evidence (see the Protocol Reference):
+
+- the device tick is 1 kHz (192 MHz / 1000);
+- the 45 ms backward AdcQueue step is the ring-buffer repeat;
+- bit 6 of PD record flags marks what the meter sent, confirmed with a raw
+  eMarker-mode capture;
+- `temp_raw = -32768` means not measured;
+- unserved GetData bits leave `next = 1` on the last packet (hardware, 2.0.7).
 
 ## Bootloader and Firmware Update
 

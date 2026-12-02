@@ -153,15 +153,24 @@ sequence_steps = {0: 500, 1: 100, 2: 20, 3: 1}
 step = sequence_steps[rate_index]
 time_ms = (sample.marker << 16) | sample.sequence
 elapsed = (time_ms - last_time_ms) & 0xFFFFFFFF
+if elapsed == 0 or elapsed > 0x7FFFFFFF:
+    continue  # a repeat of a sample already delivered: drop it
 if elapsed != step:
     missing = max(elapsed // step - 1, 0)
     print(f"Dropped {missing} samples")
+last_time_ms = time_ms
 ```
 
 The time is a 1 kHz timebase, not a sample ordinal. Its expected steps are
-500, 100, 20, and 1 ms at 2, 10, 50, and 1000 SPS respectively. A ten-minute
-1000 SPS capture showed one 45 ms step backwards among 600 039 samples; the
-cause is not known.
+500, 100, 20, and 1 ms at 2, 10, 50, and 1000 SPS respectively.
+
+The device can send samples again. When a poll drains the 64-slot ring in the
+same millisecond a sample is written, the next poll returns 63 samples from the
+oldest slot, and the ones already delivered come back byte for byte. A
+ten-minute 1000 SPS capture had one such race: 46 repeats, seen as a 45 ms step
+backwards among 600 039 samples. Drop every sample at or before the last
+accepted time, as above; a step back of more than 63 sample periods means the
+meter restarted.
 
 ### Buffer Behavior
 
@@ -172,7 +181,10 @@ cause is not known.
 
 ### Attribute 0x0004 (ATT_ADC_QUEUE_10K)
 
-Documented but **never used**. All captures (including 1000 SPS) use attribute 0x0002. Do not request 0x0004.
+Named by the vendor app but **not implemented** by the firmware. Requested
+alone it gets a PutData header with no logical packets; combined with other
+bits it is left out, and the last packet that is sent keeps `next = 1` (firmware
+2.0.7). All captures, including 1000 SPS, use attribute 0x0002.
 
 ---
 

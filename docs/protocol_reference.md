@@ -197,6 +197,13 @@ Response: 41 TID ... (PutData with requested data)
 
 **Note:** The attribute is in bits 17-31, so value N appears as `(N << 1)` in byte 2.
 
+**Bits the firmware does not serve (observed, firmware 2.0.7):** the reply
+omits them, but the last logical packet it does send keeps `next = 1` with no
+bytes after it. Masks `0x0005`, `0x0101`, `0x0401`, `0x1001` and `0x4001` each
+return one ADC packet flagged `next = 1`; `0x0015` flags the PD packet. A mask
+of only `0x0004` returns a bare PutData header with no logical packets. A
+parser should end the chain where the bytes end.
+
 #### StartGraph (0x0E)
 
 Starts AdcQueue streaming at specified sample rate.
@@ -310,7 +317,8 @@ See [Authentication](features/authentication.md) for full details.
 
 Attribute `0x0004` ("AdcQueue10K") is named in the vendor PC app, which also
 shows a 10 kSPS button, but V1.9.9's `handle_get_data` has no branch for it and
-neither the app nor the firmware implements it.
+neither the app nor the firmware implements it. On hardware it behaves like
+any other unserved bit (see [GetData](#getdata-0x0c)).
 
 ### Attribute Bitmask Usage
 
@@ -353,12 +361,20 @@ running firmware 2.0.7 for 9.4 hours (34 922 responses, 600 039 samples),
 `(marker << 16) | sequence` of a response's last AdcQueue sample equals the
 measurement block timestamp in 95 % of responses and is 1 ms lower in the
 rest. Across all samples the joined time advances by exactly 1 ms at
-1000 SPS, with a single 45 ms step backwards. A connect record, read as a full
-u32, lands 2 ms before the measurement block of its response.
+1000 SPS, with a single 45 ms step backwards: repeated samples from the
+AdcQueue ring (see [AdcQueue Sample](#adcqueue-sample-20-bytes)). A connect
+record, read as a full u32, lands 2 ms before the measurement block of its
+response.
 
-**Derived:** the tick is 1 kHz. The AdcQueue steps (1, 20, 100, 500 at
-1000/50/10/2 SPS) and the PdTrace division by 1000 agree; the SysTick reload
-divisor (RAM `0x20011640`) has not been resolved.
+**The tick is 1 kHz (firmware-derived, observed).** `0x00017fe4` sets the
+SysTick reload to SystemCoreClock / the u64 at RAM `0x20011640` and calls
+SysTick_Config (`0x0003f7be`). That variable is initialised data: the
+scatter-load region for `0x20010000` (source `0x00072ac0`) decompresses it to
+1000, and no code writes it. SystemCoreClock is set to 192 MHz at `0x0000220e`,
+so the reload is 192 000, and the tick handler path (`0x0004a01a`) advances
+the counter by 1. The phone capture shows 599 995 device ms against
+599 986.4 host ms (+14 ppm). The AdcQueue steps (1, 20, 100, 500 at
+1000/50/10/2 SPS) and the PdTrace division by 1000 agree.
 
 A host can therefore place AdcQueue samples and PD events on one millisecond
 axis without host timestamps. The 32-bit fields wrap after 49.7 days of uptime.
@@ -381,7 +397,7 @@ Returned with attribute 0x0001.
 | 30 | 2 | u16 | vdp_tenth_mV | 0.1 mV units (D+) |
 | 32 | 2 | u16 | vdm_tenth_mV | 0.1 mV units (D-) |
 | 34 | 2 | u16 | vdd_tenth_mV | 0.1 mV units |
-| 36 | 2 | u16 | status_word | Observed `0x8000`; meaning unknown |
+| 36 | 2 | u16 | status_word | Constant `0x8000` sentinel; never interpreted |
 | 38 | 2 | u16 | cc2_avg_and_rate | Bits 0-1: AdcQueue rate index; bits 2-15: CC2 average in mV (`value & ~3`) |
 | 40 | 2 | u16 | vdp_avg_mV | Millivolts |
 | 42 | 2 | u16 | vdm_avg_mV | Millivolts |
@@ -395,6 +411,13 @@ and byte 37 `0x80`; the low bits of byte 38 read 3 after StartGraph at
 instantaneous CC2 voltage. Earlier readings of byte 36 as the rate index
 always gave 0.
 
+**Offset 36 (firmware-derived):** the only writer found of its source
+(`0x200025ac`) is the AdcQueue rate setter (`0x00014402 strh 0x8000`), run at
+boot and on every StartGraph, and the only reader is this reply. It overwrites
+what would otherwise be the 50-scan CC1 average. Only direct references and
+the accessor callers were searched, so "never written elsewhere" is very
+likely rather than proven.
+
 **Temperature conversion** (observed LSB = 1/128 °C = 7.8125 m°C):
 
 ```c
@@ -402,6 +425,12 @@ float temp_celsius(int16_t raw) {
     return raw / 128.0;
 }
 ```
+
+**`temp_raw = -32768` (`0x8000`) means not measured (firmware-derived,
+observed).** The rate setter writes `0x8000` into the temperature field too,
+and only the 2, 10 and 50 SPS paths update it (`0x00019eb6`). The reply reads
+-256 °C throughout 1000 SPS streaming (85 of 85 recorded replies) and for up
+to one sample period after a rate change (13 replies).
 
 **Current direction:**
 
@@ -430,6 +459,36 @@ this was understood (`0x03`, `0x04`, `0x08`, `0x09`, `0x3B`, `0x3C`) are the
 upper time bits of meters that had been on for a few minutes to about an hour.
 
 **Note:** AdcQueue does NOT include temperature - request ADC periodically if needed.
+
+**What a sample holds at each rate (firmware-derived, observed).** The
+producer copies four u16 from a per-rate slot at `0x20002560 + 0x1a + 10·rate`
+(`0x000141ca`–`0x00014216`):
+
+| Rate | CC/D± content | Written at |
+|------|---------------|------------|
+| 0 (2 SPS) | 0.1 mV, average of 250 scans | `0x0001a090` |
+| 1 (10 SPS) | mV, average of 50 scans | `0x0001a030` |
+| 2 (50 SPS) | mV, latest scan | `0x00019f40` |
+| 3 (1000 SPS) | mV, latest scan | `0x00019f42` |
+
+VBUS and IBUS are likewise averaged at the slow rates (inferred: 250/50/10
+conversions, `0x0a32fa >> 8·rate`, which implies a 2 ms loop). The AdcQueue to
+ADC-reply CC1 ratio is 1.00 at 2 SPS and 0.100 at 10, 50 and 1000 SPS in the
+recordings.
+
+**Repeated samples (firmware-derived, observed).** Samples sit in a 64-slot
+ring. When a poll drains it in the same millisecond a new sample is written,
+the read index ends up one past the write index, and the next poll returns 63
+samples starting from the oldest slot. In the phone capture, poll 27630
+received 18 samples (34233378–34233395, the last stamped with the
+measurement block's own millisecond); poll 27631 received 63 samples
+(34233350–34233412), of which the first 46 are byte-identical repeats. Nothing
+was lost. A host should drop every sample whose 32-bit time is at or before
+the last one it accepted; a forward jump larger than the rate step is a real
+overflow gap, which happens when polls are more than 63 samples apart.
+Deduplicating on 63-sample replies is wrong, because a real overflow also
+returns 63. A full ring could also produce a torn sample, since dequeue
+returns a pointer that is copied afterwards.
 
 See [AdcQueue](features/adcqueue.md) for streaming details.
 
@@ -561,31 +620,71 @@ Returned with attribute 0x0010 when size > 12.
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | size_flag: bit 7 set; bits 0-5 = 4·NDO + 7 |
+| 0 | 1 | size_flag: bit 7 set; bit 6 = sent by the meter; bits 0-5 = 4·NDO + 7 |
 | 1 | 4 | timestamp_ms (u32) |
 | 5 | 1 | sop_type |
 
 **Wire length:** `(size_flag & 0x3F) - 5`
 
-The V1.9.9 writer (`0x0000b418`) sets the flag's top bits to `0x80` or `0xC0`;
-what bit 6 distinguishes is not yet known.
+**Bit 6 = the meter transmitted the message itself (firmware-derived,
+observed).** The writer `0x0000b418(pd, header, data, tx, sop)` uses `0xC0`
+when `tx` is non-zero, else `0x80`. The receive path (`0x0001ab9c`, in the PHY
+task loop) passes 0 for every bus message it decodes. The transmit function
+`0x00006614` passes 1, only for SOP, SOP' or SOP'' and only after the
+"transmit done" wait succeeded; a failed send writes no record. In a `--raw`
+capture of `km003c cable` with the meter's eMarker module running (firmware
+2.0.7), all SOP' records the meter sent are `0xC0`: 75 VDM requests, among
+them Discover Identity, 2 Get_Manufacturer_Info and 47 GoodCRCs. The cable's
+replies, 118 of them (ACKs, Manufacturer_Info and GoodCRCs), are `0x80`. All
+1 096 message records in the sniffing captures are `0x80`.
 
 Status records (connection, disconnection and other firmware events) are a
 message record without wire bytes:
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | flag: `0x45`, or `0x05` from some call sites (bit 7 clear, size bits 5) |
+| 0 | 1 | flag: `0x45` generated by the meter, `0x05` received from the bus (bit 7 clear, size bits 5) |
 | 1 | 4 | timestamp_ms (u32) |
-| 5 | 1 | code: `(cc_line << 4) \| event` |
+| 5 | 1 | code: `(x << 4) \| event` |
 
-Events: 1 connect, 2 disconnect; 4, 5 and 6 come from other firmware paths
-and remain unnamed. For connect and disconnect the high nibble is the CC line
-the orientation check selected (1 = CC1, 2 = CC2), so `0x11`/`0x12` are
-connect/disconnect on CC1 and `0x21`/`0x22` on CC2.
+Bit 6 has the same meaning as in message records. The writer's call sites
+(V1.9.9, firmware-derived; none of 4, 5 or 6 appear in a recording yet):
 
-**Firmware-derived (V1.9.9):** writer `0x0000b548` stores the flag
-(`0x0000b56e movs r0, 0x45`), the timestamp through `0x0000b39e`, and the code
+| Site | Record | Meaning |
+|------|--------|---------|
+| `0x000064e4` / `0x0000652a` | `45 [ts] (cc<<4)\|1` or `\|2` | Connect / disconnect on CC1 or CC2 |
+| `0x00006706` (transmit, sop 5) | `45 [ts] 04` | The meter sent Hard Reset |
+| `0x000066ec` (transmit, sop 6) | `45 [ts] 05` | The meter sent Cable Reset |
+| `0x0001ab22` | `45 [ts] 96` | The meter's message got no GoodCRC within 3 ticks; the retry counter (`[pd+0x18]` bits 1-2) is decremented and the send re-posted |
+| `0x0001ac10` (receive returned 2) | `05 [ts] 04` | Hard Reset received |
+| `0x0001ac2e` (receive returned 1) | `05 [ts] 05` | Cable Reset received |
+| `0x0001ac3e` (receive returned < 0) | `05 [ts] (e<<4)\|6`, e = −ret | Receive error e |
+
+The PD receiver is software BMC decoding. Its "ROM" functions are copied to RAM
+`0x1fff8000` from image `0x0006deb8`, and the receive function is at image
+`0x0006e126`. It matches the 20-bit ordered set against `0xc9ce7`
+(RST-1, RST-1, RST-1, RST-2: Hard Reset, returns 2) and `0x31f07` (RST-1,
+Sync-1, RST-1, Sync-3: Cable Reset, returns 1). A table at `0x000525f8` maps
+SOP, SOP', SOP'', SOP'_Debug and SOP''_Debug to 0-4. Receive errors:
+
+| e | Code | Meaning |
+|---|------|---------|
+| 1 | `0x16` | Bad capture length |
+| 2 | `0x26` | Preamble bit time out of range |
+| 3 | `0x36` | No SOP* found |
+| 4 | `0x46` | Unknown ordered set |
+| 5 | `0x56` | Non-data symbol that is not EOP |
+| 6 | `0x66` | CRC mismatch |
+| 7 | `0x76` | Bad length |
+| 8 | `0x86` | Ran out of samples |
+
+For connect and disconnect the high nibble is the CC line the orientation
+check selected (1 = CC1, 2 = CC2), so `0x11`/`0x12` are connect/disconnect on
+CC1 and `0x21`/`0x22` on CC2. The eMarker capture above ends with
+`45 45 d4 00 00 22`, a disconnect on CC2 generated by the meter.
+
+**Firmware-derived (V1.9.9):** writer `0x0000b548(pd, local, event, x)` stores
+the flag from its second argument (`movs r0, 5; cmp r7, 0; it ne; movs r0, 0x45`), the timestamp through `0x0000b39e`, and the code
 as `(event & 0xf) | (x << 4)` (`0x0000b59e`–`0x0000b5ac`). Connect
 (`0x000064e4`) and disconnect (`0x0000652a`) pass `x` from RAM `0x20004065`,
 which the orientation logic in `0x0000b0c4` sets to 1 or 2 from the CC1/CC2
