@@ -648,7 +648,8 @@ message record without wire bytes:
 | 5 | 1 | code: `(x << 4) \| event` |
 
 Bit 6 has the same meaning as in message records. The writer's call sites
-(V1.9.9, firmware-derived; none of 4, 5 or 6 appear in a recording yet):
+(V1.9.9, firmware-derived; received Hard Reset and Cable Reset are confirmed
+in a recording, see below):
 
 | Site | Record | Meaning |
 |------|--------|---------|
@@ -659,6 +660,23 @@ Bit 6 has the same meaning as in message records. The writer's call sites
 | `0x0001ac10` (receive returned 2) | `05 [ts] 04` | Hard Reset received |
 | `0x0001ac2e` (receive returned 1) | `05 [ts] 05` | Cable Reset received |
 | `0x0001ac3e` (receive returned < 0) | `05 [ts] (e<<4)\|6`, e = −ret | Receive error e |
+
+**Observed (firmware 2.0.7, 28 V EPR contract, a Pinecil V2 sink with an
+FUSB302B sending faults on purpose):**
+
+- **Hard Reset.** The sink's Hard Reset appears as one record
+  `05 [ts] 04`. VBUS falls from 27.9 V to 0 within about 300 ms and returns at
+  5 V about 1.2 s after the reset. The source then sends Discover Identity on
+  SOP' (the cable answers), and the contract comes back to 28 V about 2.3 s
+  after the reset.
+- **Cable Reset.** The ordered set written as FIFO tokens appears as
+  `05 [ts] 05` three times, 1-2 ms apart. These are the PHY's automatic
+  retries, since no GoodCRC follows.
+- **Bad CRC is not reported.** A Get_Source_Cap sent with an inverted CRC is
+  logged three times as an ordinary `0x87` message record (`87 00`), with no
+  `0x66` error. The source acknowledged none of them, so they really were
+  invalid. In this setup the meter does not drop or flag a sniffed frame
+  whose CRC fails. Records are not proof that the frame was valid on the bus.
 
 The PD receiver is software BMC decoding. Its "ROM" functions are copied to RAM
 `0x1fff8000` from image `0x0006deb8`, and the receive function is at image
