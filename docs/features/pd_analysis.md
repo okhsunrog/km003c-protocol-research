@@ -45,21 +45,22 @@ Two event kinds appear in PD payloads:
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | Marker: `0x45` |
-| 1 | 3 | Timestamp (LE24) |
-| 4 | 1 | Reserved |
-| 5 | 1 | Event code |
+| 0 | 1 | Flag: `0x45` (or `0x05`): bit 7 clear, size bits 5 |
+| 1 | 4 | Timestamp (LE32) |
+| 5 | 1 | Code: `(cc_line << 4) \| event` |
 
-**Event codes:**
-
-- `0x21` - Connect (33 decimal)
-- `0x22` - Disconnect (34 decimal)
+**Codes:** event 1 = connect, 2 = disconnect; the high nibble is the active CC
+line. `0x11`/`0x12` are connect/disconnect on CC1, `0x21`/`0x22` on CC2. Other
+events (4, 5, 6) are unnamed. Bytes 1-4 are one u32: reading a 24-bit
+timestamp plus a reserved byte misplaces the event once the meter's uptime
+passes 4.66 hours. See [PD Event Stream](../protocol_reference.md#pd-event-stream)
+for the firmware evidence.
 
 ### Wrapped PD Message Event (variable)
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | Size flag (`0x80..0x9F`) |
+| 0 | 1 | Size flag: bit 7 set (`0x80`/`0xC0` + 4·NDO + 7) |
 | 1 | 4 | Timestamp (LE32) |
 | 5 | 1 | SOP type |
 | 6 | N | PD wire bytes |
@@ -72,7 +73,7 @@ The wire bytes are standard USB PD messages (2-byte header + data objects).
 
 ## Examples & Correlation
 
-- **Preamble+event sample:** `preamble: e5 e8 5b 00 00 00 00 00 76 06 03 00` + `event: 45 e2 e8 5b 00 21` (connect). Disconnect uses code `0x22`.
+- **Preamble+event sample** (`pd_capture_new.9`, frames 1197 and 1537): `preamble: e5 e8 5b 00 00 00 00 00 76 06 03 00` + `event: 45 e2 e8 5b 00 11`, a connect on CC1 (the preamble shows CC1 at 1654 mV, CC2 at 3 mV); the later disconnect is `45 fc f3 5b 00 12`. An earlier revision of this page changed the codes to `0x21`/`0x22`; both pairs occur, depending on the CC line.
 - **Wrapped message sample:** size_flag `0x9F` → `wire_len=21`; parsed messages observed: GoodCRC, Source_Capabilities, Request, Accept, PS_RDY.
 - **USB ↔ SQLite:** PD events in `pd_table.Raw` match USB PD-only payloads minus the 12-byte measurement preamble; timestamps align with the same millisecond timebase.
 
@@ -267,6 +268,6 @@ for time, raw in cursor:
 | Accept | 1 |
 | PS_RDY | 1 |
 
-All observed wrapped events were SOP (sop=0). Connect (`0x21`) and disconnect (`0x22`) status events in USB captures align with the first/last markers in the SQLite export.
+All observed wrapped events were SOP (sop=0). Connect and disconnect status events (`0x11`/`0x12` or `0x21`/`0x22`, by CC line) in USB captures align with the first/last markers in the SQLite export.
 
 All messages observed were SOP (sop=0).

@@ -216,6 +216,11 @@ that field begins at bit 17, its value appears shifted left by one in wire byte 
 | 2 | 0x04 | 50 SPS |
 | 3 | 0x06 | 1000 SPS |
 
+V1.9.9 masks the index to two bits before calling its rate setter (file offset
+`0x0001436c`, which also rejects anything above 3), so index 4 selects 2 SPS.
+The per-index rate table at file offset `0x00051df8` is {2, 10, 50, 1000}; no
+10 kSPS mode exists.
+
 APIs that construct the bitfield header, including Python's
 `km003c.create_packet()`, take the logical index and perform this encoding
 automatically.
@@ -303,6 +308,10 @@ See [Authentication](features/authentication.md) for full details.
 | 32 | 0x0020 | PdTrace | Derived from queue prefixes | Internal PD state and protocol trace queues |
 | 512 | 0x0200 | LogMetadata | 0 or N × 48 bytes | Offline log catalog |
 
+Attribute `0x0004` ("AdcQueue10K") is named in the vendor PC app, which also
+shows a 10 kSPS button, but V1.9.9's `handle_get_data` has no branch for it and
+neither the app nor the firmware implements it.
+
 ### Attribute Bitmask Usage
 
 For GetData requests, combine attributes with bitwise OR:
@@ -316,6 +325,43 @@ For GetData requests, combine attributes with bitwise OR:
 ---
 
 ## Data Structures
+
+### Device Timebase
+
+Every device timestamp comes from one counter: a 64-bit millisecond uptime
+tick at RAM `0x2001fd18`, advanced from the SysTick path while the RTOS kernel
+runs and read by `get_uptime_ms` (file offset `0x0004a00c`). Each field carries
+its low 32 bits:
+
+| Field | Bits carried | Notes |
+|-------|--------------|-------|
+| PD measurement block `timestamp_ms` | 0-31 | Read when the response is built |
+| PD message record timestamp | 0-31 | Written by `0x0000b39e` |
+| PD status record timestamp | 0-31 | Same writer; see [PD Event Stream](#pd-event-stream) |
+| AdcQueue sample `sequence` | 0-15 | Stored by the sample producer as one 32-bit word ... |
+| AdcQueue sample `marker` | 16-31 | ... together with `sequence` |
+| PdTrace timestamp | uptime / 1000 | Whole seconds |
+
+**Firmware-derived (V1.9.9):** the AdcQueue producer (`0x00014180`) calls
+`get_uptime_ms` and stores the result's low word at sample offset 0
+(`0x000141ba str.w r0, [r7, r6, lsl 2]`); nothing resets the counter on
+StartGraph. The PD record writer `0x0000b39e` and the measurement block
+(`0x000429f2`) take the same value.
+
+**Observed:** in a ten-minute capture from a phone charging through a meter
+running firmware 2.0.7 for 9.4 hours (34 922 responses, 600 039 samples),
+`(marker << 16) | sequence` of a response's last AdcQueue sample equals the
+measurement block timestamp in 95 % of responses and is 1 ms lower in the
+rest. Across all samples the joined time advances by exactly 1 ms at
+1000 SPS, with a single 45 ms step backwards. A connect record, read as a full
+u32, lands 2 ms before the measurement block of its response.
+
+**Derived:** the tick is 1 kHz. The AdcQueue steps (1, 20, 100, 500 at
+1000/50/10/2 SPS) and the PdTrace division by 1000 agree; the SysTick reload
+divisor (RAM `0x20011640`) has not been resolved.
+
+A host can therefore place AdcQueue samples and PD events on one millisecond
+axis without host timestamps. The 32-bit fields wrap after 49.7 days of uptime.
 
 ### ADC Payload (44 bytes)
 
@@ -335,11 +381,19 @@ Returned with attribute 0x0001.
 | 30 | 2 | u16 | vdp_tenth_mV | 0.1 mV units (D+) |
 | 32 | 2 | u16 | vdm_tenth_mV | 0.1 mV units (D-) |
 | 34 | 2 | u16 | vdd_tenth_mV | 0.1 mV units |
-| 36 | 1 | u8 | sample_rate_idx | 0-4 |
-| 37 | 1 | u8 | flags | Status flags |
-| 38 | 2 | u16 | cc2_avg_mV | Millivolts |
+| 36 | 2 | u16 | status_word | Observed `0x8000`; meaning unknown |
+| 38 | 2 | u16 | cc2_avg_and_rate | Bits 0-1: AdcQueue rate index; bits 2-15: CC2 average in mV (`value & ~3`) |
 | 40 | 2 | u16 | vdp_avg_mV | Millivolts |
 | 42 | 2 | u16 | vdm_avg_mV | Millivolts |
+
+**Bytes 36-39 (firmware-derived, observed):** the reply copies a firmware
+structure; the u16 at offset 36 is a word the AdcQueue rate setter writes as
+`0x8000`, and the firmware merges the two-bit rate index into the low bits of
+the CC2 average at offset 38. In every recorded ADC reply byte 36 is `0x00`
+and byte 37 `0x80`; the low bits of byte 38 read 3 after StartGraph at
+1000 SPS, 2 at 50 SPS and 0 otherwise, and `value & ~3` tracks the
+instantaneous CC2 voltage. Earlier readings of byte 36 as the rate index
+always gave 0.
 
 **Temperature conversion** (observed LSB = 1/128 °C = 7.8125 m°C):
 
@@ -360,8 +414,8 @@ Returned with attribute 0x0002. Multiple samples per response.
 
 | Offset | Size | Type | Field | Unit |
 |--------|------|------|-------|------|
-| 0 | 2 | u16 | sequence | Wrapping 1 kHz device-time counter |
-| 2 | 2 | u16 | marker | Opaque flags/marker; multiple values observed |
+| 0 | 2 | u16 | sequence | Device time, bits 0-15 (ms) |
+| 2 | 2 | u16 | marker | Device time, bits 16-31 (historical name) |
 | 4 | 4 | i32 | vbus_uV | Microvolts |
 | 8 | 4 | i32 | ibus_uA | Microamps (signed) |
 | 12 | 2 | u16 | cc1_raw | 0.1 mV/count at 2 SPS; 1 mV/count at faster rates |
@@ -369,9 +423,11 @@ Returned with attribute 0x0002. Multiple samples per response.
 | 16 | 2 | u16 | vdp_raw | Rate-dependent units (D+) |
 | 18 | 2 | u16 | vdm_raw | Rate-dependent units (D-) |
 
-Expected sequence steps are 500, 100, 20, and 1 for 2, 10, 50, and
-1000 SPS respectively. Observed marker values include `0x03`, `0x04`, `0x08`,
-`0x09`, `0x3B`, and `0x3C`; consumers should preserve rather than validate it.
+`(marker << 16) | sequence` is the sample's device time in milliseconds; see
+[Device Timebase](#device-timebase). Expected steps are 500, 100, 20, and 1 ms
+for 2, 10, 50, and 1000 SPS respectively. The `marker` values observed before
+this was understood (`0x03`, `0x04`, `0x08`, `0x09`, `0x3B`, `0x3C`) are the
+upper time bits of meters that had been on for a few minutes to about an hour.
 
 **Note:** AdcQueue does NOT include temperature - request ADC periodically if needed.
 
@@ -505,20 +561,41 @@ Returned with attribute 0x0010 when size > 12.
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | size_flag |
+| 0 | 1 | size_flag: bit 7 set; bits 0-5 = 4·NDO + 7 |
 | 1 | 4 | timestamp_ms (u32) |
 | 5 | 1 | sop_type |
 
 **Wire length:** `(size_flag & 0x3F) - 5`
 
-Connection and disconnection records use a different 6-byte layout:
+The V1.9.9 writer (`0x0000b418`) sets the flag's top bits to `0x80` or `0xC0`;
+what bit 6 distinguishes is not yet known.
+
+Status records (connection, disconnection and other firmware events) are a
+message record without wire bytes:
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | marker (`0x45`) |
-| 1 | 3 | timestamp_ms (LE24) |
-| 4 | 1 | reserved |
-| 5 | 1 | event code (`0x21` connect, `0x22` disconnect) |
+| 0 | 1 | flag: `0x45`, or `0x05` from some call sites (bit 7 clear, size bits 5) |
+| 1 | 4 | timestamp_ms (u32) |
+| 5 | 1 | code: `(cc_line << 4) \| event` |
+
+Events: 1 connect, 2 disconnect; 4, 5 and 6 come from other firmware paths
+and remain unnamed. For connect and disconnect the high nibble is the CC line
+the orientation check selected (1 = CC1, 2 = CC2), so `0x11`/`0x12` are
+connect/disconnect on CC1 and `0x21`/`0x22` on CC2.
+
+**Firmware-derived (V1.9.9):** writer `0x0000b548` stores the flag
+(`0x0000b56e movs r0, 0x45`), the timestamp through `0x0000b39e`, and the code
+as `(event & 0xf) | (x << 4)` (`0x0000b59e`–`0x0000b5ac`). Connect
+(`0x000064e4`) and disconnect (`0x0000652a`) pass `x` from RAM `0x20004065`,
+which the orientation logic in `0x0000b0c4` sets to 1 or 2 from the CC1/CC2
+voltages the measurement block reports.
+
+**Observed:** `0x11` connect frames show CC1 pulled up (1652 mV in
+`orig_with_pd.13`, 1654 mV in `pd_capture_new.9`, 1723 mV with firmware
+2.0.7), and a `0x21` frame shows CC2 at 1568 mV (`pd_epr0.9`). Reading bytes 1-3 as a 24-bit timestamp and byte 4
+as reserved is wrong once uptime passes 2^24 ms (4.66 hours): a connect then
+appears hours before the messages that follow it.
 
 See [PD Analysis](features/pd_analysis.md) for full details.
 

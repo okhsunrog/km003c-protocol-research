@@ -39,8 +39,8 @@ send([0x0F, tid, 0x00, 0x00])
 
 | Offset | Size | Type | Field | Units |
 |--------|------|------|-------|-------|
-| 0 | 2 | u16 | Sequence | Wrapping 1 kHz device-time counter |
-| 2 | 2 | u16 | Marker | Opaque flags/marker; varies |
+| 0 | 2 | u16 | Sequence | Device time, bits 0-15 (ms) |
+| 2 | 2 | u16 | Marker | Device time, bits 16-31 (historical name) |
 | 4 | 4 | i32 | VBUS | µV (microvolts) |
 | 8 | 4 | i32 | IBUS | µA (microamperes, signed) |
 | 12 | 2 | u16 | CC1 | 0.1 mV/count at 2 SPS; 1 mV/count otherwise |
@@ -48,8 +48,11 @@ send([0x0F, tid, 0x00, 0x00])
 | 16 | 2 | u16 | D+ | Rate-dependent, as above |
 | 18 | 2 | u16 | D- | Rate-dependent, as above |
 
-Observed marker values include `0x03`, `0x04`, `0x08`, `0x09`, `0x3B`, and
-`0x3C`. Preserve this field as opaque data; do not reject samples based on it.
+`(marker << 16) | sequence` is the sample's device time in milliseconds, on
+the same clock as the PD timestamps; see
+[Device Timebase](../protocol_reference.md#device-timebase). The `marker` values
+once recorded as opaque (`0x03`, `0x04`, `0x08`, `0x09`, `0x3B`, `0x3C`) are
+simply the upper time bits.
 
 **Not included:** Temperature, min/max/avg statistics, VDD
 
@@ -141,20 +144,24 @@ Typical packet contains 5-50 samples (100-1000 bytes total).
 
 ### Monitoring Dropped Samples
 
-Check sequence numbers for gaps:
+Check the sample times for gaps. Joining `marker` and `sequence` gives a 32-bit
+millisecond time, so gaps of any length up to the 49.7-day wrap are
+unambiguous:
 
 ```python
 sequence_steps = {0: 500, 1: 100, 2: 20, 3: 1}
 step = sequence_steps[rate_index]
-expected_seq = (last_seq + step) & 0xFFFF
-if sample.sequence != expected_seq:
-    elapsed_ticks = (sample.sequence - last_seq) & 0xFFFF
-    missing = max(elapsed_ticks // step - 1, 0)
+time_ms = (sample.marker << 16) | sample.sequence
+elapsed = (time_ms - last_time_ms) & 0xFFFFFFFF
+if elapsed != step:
+    missing = max(elapsed // step - 1, 0)
     print(f"Dropped {missing} samples")
 ```
 
-The sequence value is a 1 kHz timebase, not a sample ordinal. Its expected
-steps are 500, 100, 20, and 1 at 2, 10, 50, and 1000 SPS respectively.
+The time is a 1 kHz timebase, not a sample ordinal. Its expected steps are
+500, 100, 20, and 1 ms at 2, 10, 50, and 1000 SPS respectively. A ten-minute
+1000 SPS capture showed one 45 ms step backwards among 600 039 samples; the
+cause is not known.
 
 ### Buffer Behavior
 

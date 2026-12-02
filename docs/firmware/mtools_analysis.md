@@ -151,6 +151,9 @@ Despite being defined in code, this attribute was **never implemented**:
 2. **UI buttons exist:** Sample rate buttons show "10KSPS" at FUN_140016940
 3. **NO handler:** `handle_response_packet` doesn't process 0x04
 4. **Conclusion:** Planned but never implemented
+5. **Firmware V1.9.9 agrees:** `handle_get_data` has no branch for bit `0x4`,
+   and StartGraph masks the rate index to two bits (rate table {2, 10, 50,
+   1000}); see [handlers.md](handlers.md#device-timebase-and-pd-event-records)
 
 Sample rate is controlled via **StartGraph (0x0E)** rate_index, not via a separate attribute. All streaming uses AdcQueue (0x02).
 

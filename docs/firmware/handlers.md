@@ -7,7 +7,10 @@ KM003C V1.9.9, decrypted image `KM003C_V1.9.9_key0_ecb.bin` (SHA-256
 Other firmware versions may differ.
 
 Function addresses and `FUN_...` labels below are the original image offsets;
-add `0x4000` to obtain runtime flash addresses. Peripheral and RAM addresses
+add `0x4000` to obtain runtime flash addresses (vector table entries, such as
+SysTick `0x0000f64d`, are runtime values: that handler is at image offset
+`0x0000b64c`). `fw/KM003C_V1.9.9.raw` is still encrypted; analyse
+`fw/KM003C_V1.9.9_key0_ecb.bin`. Peripheral and RAM addresses
 are already runtime values. Detailed MCU/register analysis is maintained in
 [km003c-firmware](https://github.com/okhsunrog/km003c-firmware).
 
@@ -273,6 +276,12 @@ This limits unauthenticated access to:
 
 Higher attributes (AdcQueue 0x02, etc.) require authentication.
 
+The handler tests mask bits `0x1`, `0x2`, `0x8`, `0x10`, `0x20`, `0x40`,
+`0x80`, `0x200` and `0x800`. Bit `0x4` ("AdcQueue10K" in the vendor app) has no
+branch. Because an untested bit stays set in the working mask, requesting it
+makes the handler set the "next" flag on the last real logical packet even
+though nothing follows.
+
 ### Firmware-only extra attributes
 
 The V1.9.9 handler also builds attributes `0x0020` and `0x0040`. Attribute
@@ -325,6 +334,37 @@ firmware-derived.
 
 ---
 
+## Device Timebase and PD Event Records
+
+All device timestamps are the low 32 bits of one 64-bit millisecond counter;
+the protocol view is in [Device Timebase](../protocol_reference.md#device-timebase).
+
+| Address | Role | Evidence |
+|---------|------|----------|
+| RAM `0x2001fd18` | 64-bit uptime tick | Only writer `0x000493fc` (`adds`/`adcs` on both words), run from the SysTick path while the kernel-running flag `0x20019801` is 1 |
+| RAM `0x20004e50` | Separate 32-bit SysTick counter | Incremented by `0x0003aa2e`; not used by the protocol paths below |
+| `0x0004a00c` | `get_uptime_ms`: returns the 64-bit tick in r0:r1 | `movw r1, 0xfd18; movt r1, 0x2001; ldr r0, [r1]; ldr r1, [r1, 4]` |
+| `0x0003f56a` | Wrapper around `get_uptime_ms` | Called by the PD record writer |
+| `0x0003f558` | Uptime in seconds (÷1000) | PdTrace timestamps |
+| `0x00014180` | AdcQueue producer: 64 × 20-byte ring (pointer `0x2000254c`, write index `0x20002556`) | `0x0001419a bl 0x4a00c` … `0x000141ba str.w r0, [r7, r6, lsl 2]`: the low tick word becomes `sequence` and `marker` |
+| `0x0001431e` | AdcQueue dequeue | `handle_get_data` copies up to 128 samples |
+| `0x000429f2` | PdPacket measurement block timestamp | `bl 0x4a00c; str.w r0, [sl, fp]` |
+| `0x0000b39e` | Appends a 4-byte LE timestamp to the PD event byte ring | `bl 0x3f56a`, then four `strb` |
+| `0x0000b418` | PD message record writer | Flag `0x80`/`0xC0` + 4·NDO + 7, timestamp, SOP, wire bytes |
+| `0x0000b548` | Status record writer | Flag `0x45` (`0x05` when its first argument is 0), timestamp, code `(event & 0xf) \| (x << 4)` |
+| `0x000064e4` / `0x0000652a` | Connect / disconnect | Event 1 / 2 with `x` = RAM `0x20004065` |
+| `0x0000b0c4` | CC orientation check | Sets `0x20004065` to 1 or 2 from the CC1/CC2 voltages at `0x20002560 + 0x38/0x3a` |
+| `0x0004ec58` → `0x0001436c` | StartGraph → AdcQueue rate setter | Index masked with `& 3`; `cmp r4, 3; bhi`; writes `0x8000` to the ADC reply's status word |
+| `0x00051df8` | Per-index rate table | {2, 10, 50, 1000} |
+
+The PD event byte ring lives in the PD object at `0x20004044` (data at
+`+0x565`, write index `+0x664`, read index `+0x662`, 252 bytes); `0x00009754`
+copies it into the PdPacket response. The ADC reply copies `0x2c` bytes from
+`0x20002560`, then writes the u16 at `+0x4c` to payload offset 36 and merges
+the two-bit rate from `+0x4e` into payload offset 38.
+
+---
+
 ## Key Addresses Summary
 
 ### Functions
@@ -339,6 +379,9 @@ firmware-derived.
 | 0x00001090 | `aes128_ecb_encrypt` | Encrypt outgoing memory data |
 | 0x00017c88 | `crc32_hardware` | Hardware CRC-32/ISO-HDLC |
 | 0x0000ced4 | error_map | Error code to response |
+| 0x0004a00c | `get_uptime_ms` | 64-bit millisecond uptime tick |
+| 0x00014180 | AdcQueue producer | Stamps samples with the low tick word |
+| 0x0000b548 | PD status record writer | Connect/disconnect/status records |
 
 ### Data
 
@@ -346,6 +389,8 @@ firmware-derived.
 |---------|---------|
 | 0x20003598 | Settings-B runtime block (84 bytes) |
 | 0x20004041 | Auth level (0/1/2) |
+| 0x2001fd18 | 64-bit millisecond uptime tick |
+| 0x20004065 | Active CC line (1 or 2) |
 | 0x200047d4 | Settings-A runtime block (96 bytes) |
 | 0x40010450 | Hardware device ID (12 bytes) |
 | 0x03000c00 | Calibration table |
