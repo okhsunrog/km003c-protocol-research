@@ -41,6 +41,7 @@ Capture-backed reverse engineering documentation for the **ChargerLAB POWER-Z KM
 | [Updater Implementation](firmware/updater_implementation.md) | Host-side maintenance API and update protocol snapshot |
 | [Firmware Format](firmware/format.md) | .mencrypt firmware file decryption |
 | [Device Handlers](firmware/handlers.md) | Stock USB command-handler analysis |
+| [Firmware Versions](firmware/versions.md) | Behaviour that differs between releases, hardware matrix, V2.0.7 addresses |
 | [Mtools.exe Analysis](firmware/mtools_analysis.md) | Official Windows application protocol analysis |
 
 ### Work in Progress

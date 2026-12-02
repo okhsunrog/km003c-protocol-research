@@ -32,6 +32,12 @@ seconds, sample limit); bytes `0x16` and `0x28`-`0x2F` are never written by
 V1.9.9. Settings-A's recorder fields, display timeouts and theme are
 identified too; settings-B bits 13 and 17-21 still have unresolved readers.
 
+Firmware versions: the layout change between 1.9.9 and 2.0.0 is checked on
+eight releases ([Firmware Versions](../firmware/versions.md)). Open: the
+Windows-app 2.0.0 (2025.2.20) build, 2.0.8, hardware revisions other than 2.1,
+the meaning of ADC bytes 39-41 on 2.x, the SOP' record rewriting, the
+`pd+0 = 5` status gate, and the CDC push mode.
+
 Closed with firmware evidence (see the Protocol Reference):
 
 - the device tick is 1 kHz (192 MHz / 1000);

@@ -197,6 +197,10 @@ Response: 41 TID ... (PutData with requested data)
 
 **Note:** The attribute is in bits 17-31, so value N appears as `(N << 1)` in byte 2.
 
+Without StreamingAuth the firmware serves only the bits in `0x19` (1.x) or
+`0x7f` (2.0.0 and later): ADC, Settings and PdPacket on 1.x, plus AdcQueue,
+PdTrace and UFCS on 2.x. See [Firmware Versions](firmware/versions.md).
+
 **Bits the firmware does not serve (observed, firmware 2.0.7):** the reply
 omits them, but the last logical packet it does send keeps `next = 1` with no
 bytes after it. Masks `0x0005`, `0x0101`, `0x0401`, `0x1001` and `0x4001` each
@@ -397,6 +401,11 @@ axis without host timestamps. The 32-bit fields wrap after 49.7 days of uptime.
 
 ### ADC Payload (44 bytes)
 
+Bytes 38-43 depend on the firmware: the table shows 1.x; on 2.0.0 and later
+byte 38 holds only the rate index, byte 39 a value from I²C device 0x19, bytes
+40-41 a capacity in permille and byte 42 `0xff`. See
+[Firmware Versions](firmware/versions.md).
+
 Returned with attribute 0x0001.
 
 | Offset | Size | Type | Field | Unit |
@@ -509,6 +518,10 @@ returns a pointer that is copied afterwards.
 See [AdcQueue](features/adcqueue.md) for streaming details.
 
 ### PD State Trace
+
+Firmware 2.0.0 and later stamp records in milliseconds and use receive markers
+`0x86`/`0x87`; the description below is 1.x (seconds, `0x82`/`0x83`). See
+[Firmware Versions](firmware/versions.md).
 
 Returned with attribute `0x0020`. This V1.9.9 interface drains two internal
 trace queues: Type-C state transitions followed by protocol events.
@@ -743,6 +756,9 @@ appears hours before the messages that follow it.
 See [PD Analysis](features/pd_analysis.md) for full details.
 
 ### LogMetadata Catalog (48 bytes per entry)
+
+On firmware 2.0.0 and later bytes 0x2C-0x2F hold a CRC-32 of bytes
+0x00-0x2B, and only entries whose CRC holds are listed.
 
 Returned with attribute 0x0200. The payload is either empty (no stored logs) or
 an array of 48-byte entries. A live device with three recordings returned a
