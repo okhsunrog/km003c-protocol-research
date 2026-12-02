@@ -574,7 +574,7 @@ important when comparing captures or attempting to decode fields.
 | 0x30 | 40 | u32[10] | calibration_values_b | Written in two five-value groups by operations `0x0B`-`0x0D` |
 | 0x58 | 4 | i32 | calibration_adjustment | Firmware accepts a magnitude below 1000; persisted calibration loader clamps to roughly +/-499 |
 | 0x5C | 4 | u32 | settings_a_checksum | Hardware CRC over bytes `0x00..0x5B` |
-| 0x60 | 4 | u32 | settings_b_flags | Bits 2-3 are the Mtools device mode; other bitfields are firmware-managed |
+| 0x60 | 4 | u32 | settings_b_flags | Bits 2-3 are the saved AdcQueue sample rate; other bitfields are firmware-managed |
 | 0x64 | 12 | bytes | unknown | Mostly zero in available captures; includes at least one persisted runtime selection |
 | 0x70 | 64 | char[] | device_name | UTF-8, null-terminated |
 | 0xB0 | 4 | u32 | settings_b_checksum | Hardware CRC over bytes `0x60..0xAF` |
@@ -586,8 +586,9 @@ dims to 10 %), bits 12-13 (screen-saver timeout {off, 30, 60, 120 s}, table at
 `0x6a5dc`), bits 14-15 ({500, 1000, 2000, 5000} ms for a startup-path timer,
 likely the splash duration), bits 16-18 (theme colour index into an
 eight-entry RGB565 palette), bits 19-26 (offline recording interval in
-seconds, default 10) and bit 27 (likely "resume previous task" at boot,
-default 1). Bits 28-31 are never written. All settings-A accesses go through
+seconds, default 10) and bit 27 (automatic screen rotation: at boot
+`0x0003b692` and in the UI loop `0x0001f5aa` the orientation comes from the
+accelerometer instead of settings-B bits 0-1; default 1). Bits 28-31 are never written. All settings-A accesses go through
 accessors at `0x00045400`-`0x00045870`, with defaults at `0x00045608`. The nested settings command
 has a dedicated setter for each. Firmware UI consumers confirm the first three
 names: localization selects one of two string columns, startup displays
@@ -596,7 +597,10 @@ names: localization selects one of two string columns, startup displays
 Known settings-B flag fields are bits 0-1, 2-3, 4-5, 6-9, 10-12, bit 13,
 bits 14-16, and bits 17-21. V1.9.9 firmware uses bits 0-1 for screen
 orientation and applies them through the LCD `0x36` address-mode command.
-Mtools uses bits 2-3 as the device mode. Bits 6-9 persist the selected main UI
+Bits 2-3 hold the AdcQueue sample rate the meter restores at boot
+(`0x0003b6a8` passes them to the rate setter `0x0001436c`; the menu at
+`0x00018544` cycles and saves them). Mtools's label "device mode" was a
+misreading. Bits 6-9 persist the selected main UI
 page. Firmware nested operations `0x14`-`0x17` write the first four fields
 respectively.
 
@@ -612,7 +616,7 @@ calibration A:      [-6, -6, -6, -6, -6]
 calibration B:      [1002221, 1002221, 1002221, 1002221, 1002221,
                      1002221, 1002221, 1002221, 1002221, 1002221]
 calibration adjust: 94
-settings_b_flags:   0x43 (mode=0 in bits 2-3)
+settings_b_flags:   0x43 (sample rate index 0 in bits 2-3)
 device_name:        "POWER-Z"
 ```
 
