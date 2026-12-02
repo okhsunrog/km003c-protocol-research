@@ -80,6 +80,21 @@ setter `0x00013e34`, PD record writers `0x0000acfc`/`0x0000aef0`, PD transmit
 MemoryRead `0x000415bc`, StreamingAuth `0x0001c502`, LogMetadata reader
 `0x0003f588`.
 
+## PD event records in both versions
+
+Only two functions write the PD event ring in V1.9.9 (message writer
+`0x0000b418`, status writer `0x0000b548`, both through the timestamp appender
+`0x0000b39e`) and in V2.0.7 (`0x0000acfc`, `0x0000aef0`, appender
+`0x0000ac7c`); nothing else advances the ring's write index. The message
+writer's size byte is the flag plus 4 × NDO + 7, so it always fits six bits.
+The status writer's call sites in V2.0.7 pass the same events as V1.9.9:
+1 and 2 with the CC line, 4 and 5 sent (`local` 1) and received (`local` 0),
+`0x96` and receive errors under event 6. The vendor PC app also decodes
+"long" records (bit 7 clear, bit 5 set, with a u16 length) and status events
+3, 7 and 8 (BadMessageId, MonitorType, BigMessage), as open-powerz reports;
+the KM003C firmware writes neither, so they presumably belong to other meter
+models the app supports.
+
 ## Releases
 
 ChargerLAB's update server lists 31 builds from 1.5.1 alpha (2022-10-10) to
