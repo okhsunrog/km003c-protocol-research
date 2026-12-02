@@ -9,11 +9,11 @@ evidence.
 
 | Area | Evidence | What Is Known | Missing Work |
 |------|----------|---------------|--------------|
-| EnablePdMonitor (`0x10`) | Captured request/Accept pairs | PD polling also works without it | Determine the state it changes |
-| DisablePdMonitor (`0x11`) | Captured request/Accept pairs | Paired with `0x10` | Determine observable effects |
+| EnablePdMonitor (`0x10`) | V1.9.9 dispatcher `0x0004ec88`; captures | Sets the monitor flag (status icon), flushes the PD event ring (attribute 1) or selects a UFCS mode (≥2); a repeated Enable is rejected; capture runs without it | Confirm the flush on hardware |
+| DisablePdMonitor (`0x11`) | V1.9.9 `0x0004ecac` | Clears the flag; UFCS mode back to 5 | None |
 | Commands `0x48` / `0x4D` | V1.9.9 `handle_settings_batch` (0x00042df4) | Nested operations mutate settings; language, uncalibrated flag, brightness, orientation, device mode, selected page, and LogMetadata append are identified; `0x4D` requires auth level 2 | Name the remaining bitfields and capture safe read/write exchanges |
-| Command `0x4B` | Shares the memory handler with a `0x98000000` offset | Appears related to stored data | Confirm framing and relation to offline logs |
-| Attribute `0x0020` | V1.9.9 firmware plus framed empty, active, connect/disconnect, and chained hardware responses | Two length-prefixed queues; Type-C states `0x00..0x24`, protocol disabled state `0x00`, receive marker `0x82`, and extended chunk-request marker `0x83` are identified; Type-C code `0x25` and the remaining protocol-engine states stay lossless and unnamed | Recover protocol state names, capture `0x83`, and compare other firmware versions |
+| Command `0x4B` | V1.9.9 `0x0004ed64`, flash read `0x000094e0` | External-flash read at offset + `0x98000000` (QSPI XIP) | Capture an exchange |
+| Attribute `0x0020` | V1.9.9 firmware plus framed empty, active, connect/disconnect, and chained hardware responses | Two length-prefixed queues; Type-C states `0x00..0x24`, protocol disabled state `0x00`, receive marker `0x82`, and extended chunk-request marker `0x83` are identified; Type-C states follow the firmware's pointer table (`0x25` = Cable Cross); protocol states `0x00`-`0x3A` likely follow FUSB30x `PolicyState_t` | Confirm protocol state names (`0x3B`-`0x8A` diverge from FUSB30x), capture `0x83`, and compare other firmware versions |
 | Attribute `0x0040` | V1.9.9 `TASK_UFCS`, RX/TX producers, and `handle_get_data` | UFCS measurement preamble and variable RX/TX/state event stream | Name four measurements, map all event kinds, and confirm in framed USB traffic |
 | Attribute `0x0004` | Vendor naming and host UI; V1.9.9 `handle_get_data`; 2.0.7 hardware | Not implemented: no handler, StartGraph accepts rate indexes 0-3 only, and alone it gets an empty reply | Check other firmware versions if one ever offers 10 kSPS |
 | Status record events 4, 5, 6 | V1.9.9 call sites; a 2.0.7 recording with injected faults | Hard Reset, Cable Reset, transmit retry `0x96` and receive errors 1-8 are named; received Hard Reset (`05 … 04`) and Cable Reset (`05 … 05`) are confirmed in data | Capture `0x96` and a receive error; find why a sniffed frame with a bad CRC is logged as a normal message |
@@ -26,8 +26,11 @@ user-facing names still need independent confirmation. The public library now
 uses a lossless read-only wrapper: it validates both CRCs, exposes only the
 confirmed fields semantically, and preserves everything else as raw block
 data. LogMetadata (`0x0200`) is verified as a catalog of 48-byte entries, and
-settings operation `0x28` appends records to that same catalog. The field at
-`0x10` and final eight reserved bytes remain opaque.
+settings operation `0x28` appends records to that same catalog. Its fields
+are now identified from the V1.9.9 recorder (completion marker, interval in
+seconds, sample limit); bytes `0x16` and `0x28`-`0x2F` are never written by
+V1.9.9. Settings-A's recorder fields, display timeouts and theme are
+identified too; settings-B bits 13 and 17-21 still have unresolved readers.
 
 Closed with firmware evidence (see the Protocol Reference):
 

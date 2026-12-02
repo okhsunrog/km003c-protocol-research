@@ -245,25 +245,41 @@ Response: 05 TID 00 00 (Accept)
 
 #### EnablePdMonitor (0x10)
 
-Enables USB Power Delivery protocol capture.
+Sets the PD monitor session flag and discards buffered PD events. It does not
+switch capture on: the record writers (`0x0000b418`, `0x0000b548`) run
+regardless and only drop the oldest records when the 252-byte ring is full.
 
 ```text
 Request:  10 TID 02 00
 Response: 05 TID 00 00 (Accept)
 ```
 
-**Note:** The exact purpose of this command is unclear. PD events can be retrieved via polling (GetData with attr=0x0010) without explicitly calling EnablePdMonitor. The device appears to buffer PD events by default. This command may enable extended capture features or higher-rate buffering. Needs further investigation.
+**Firmware-derived (V1.9.9), dispatcher `0x0004ec88`:**
+
+- Rejects (0x06) when session flag bit 4 (RAM `0x20003cd6`) is already set,
+  so a second Enable needs a Disable first. Connect (0x02) clears the flag.
+- Attribute 0 is rejected. Otherwise bit 4 and a "changed" bit are set
+  (`0x0004ea16`).
+- Attribute 1, the only value Mtools sends, calls `0x0000653c` and
+  `0x00002024`. The latter zeroes both PD ring indexes, so events buffered
+  before Enable are lost.
+- Attribute ≥ 2 goes to the UFCS object (`0x0004a424`): it stores the
+  attribute, restarts the UFCS engine if it changed and resets the UFCS trace.
+- The only other reader of bit 4 is the UI status task (`0x000482ec`), which
+  shows an icon on the meter.
+
+In the captures Enable is always Accepted and always precedes PdPacket
+polling, so the flush has no data confirmation yet.
 
 #### DisablePdMonitor (0x11)
 
-Disables PD capture.
+Clears the session flag (`0x0004e8ba`) and puts the UFCS object back in its
+idle mode (`0x0004a412`). It neither stops capture nor clears the PD buffer.
 
 ```text
 Request:  11 TID 00 00
 Response: 05 TID 00 00 (Accept)
 ```
-
-**Note:** Purpose unclear - see EnablePdMonitor note above.
 
 #### MemoryRead (0x44)
 
@@ -534,12 +550,13 @@ important when comparing captures or attempting to decode fields.
 | Offset | Size | Type | Field | Description |
 |--------|------|------|-------|-------------|
 | 0x00 | 4 | u32 | settings_a_flags | Several firmware-managed bitfields; see below |
-| 0x04 | 4 | u32 | unknown | Observed as 0 |
-| 0x08 | 2 | u16 | sample_interval | Microseconds (10000 = 10ms) |
-| 0x0A | 1 | u8 | unknown | Observed as `0x41` in available captures |
-| 0x0B | 1 | u8 | unknown | Observed as `0xFF` in available captures |
-| 0x0C | 4 | u32 | unknown | Observed as 0 or a small value in captures |
-| 0x10 | 12 | i32[3] | unknown_limits | Observed as `-1` in available captures |
+| 0x04 | 2 | u16 | record_start_ma | Offline recording "Start rule": starts once IBUS exceeds it; 0 = off |
+| 0x06 | 2 | u16 | record_stop_ma | "End rule": stops after 201 polls below it |
+| 0x08 | 2 | u16 | record_max_samples | Recording stops at this many samples (default 10000) |
+| 0x0A | 1 | u8 | record_letter | File-name letter `A`-`Z`; other values read as `A` |
+| 0x0B | 1 | u8 | unused | Never written by V1.9.9 (`0xFF`) |
+| 0x0C | 4 | u32 | record_data_offset | Where the last recording's data ended, rounded to 0x100, written at stop |
+| 0x10 | 12 | i32[3] | unused | Never written by V1.9.9 (`-1`) |
 | 0x1C | 20 | i32[5] | calibration_values_a | Written by privileged nested operation `0x0A` |
 | 0x30 | 40 | u32[10] | calibration_values_b | Written in two five-value groups by operations `0x0B`-`0x0D` |
 | 0x58 | 4 | i32 | calibration_adjustment | Firmware accepts a magnitude below 1000; persisted calibration loader clamps to roughly +/-499 |
@@ -551,7 +568,14 @@ important when comparing captures or attempting to decode fields.
 
 Known settings-A flag fields are bit 0 (language selection), bit 2
 (uncalibrated/calibration-required), bits 3-9 (display brightness percentage),
-bits 10-11, bits 12-13, bits 14-15, and bits 16-18. The nested settings command
+bits 10-11 (auto-dim timeout {off, 15, 30, 60 s}, table at image `0x6a5cc`;
+dims to 10 %), bits 12-13 (screen-saver timeout {off, 30, 60, 120 s}, table at
+`0x6a5dc`), bits 14-15 ({500, 1000, 2000, 5000} ms for a startup-path timer,
+likely the splash duration), bits 16-18 (theme colour index into an
+eight-entry RGB565 palette), bits 19-26 (offline recording interval in
+seconds, default 10) and bit 27 (likely "resume previous task" at boot,
+default 1). Bits 28-31 are never written. All settings-A accesses go through
+accessors at `0x00045400`-`0x00045870`, with defaults at `0x00045608`. The nested settings command
 has a dedicated setter for each. Firmware UI consumers confirm the first three
 names: localization selects one of two string columns, startup displays
 `Uncalibrated` for bit 2, and the brightness UI uses a 10-100 slider.
@@ -566,9 +590,11 @@ respectively.
 **Example values:**
 
 ```text
-settings_a_flags:   0xf8500161
-sample_interval:    10000 µs (10 ms)
-unknown_limits:     [-1, -1, -1]
+settings_a_flags:   0xf8500161 (interval 10 s, dim and saver off, theme 0)
+record thresholds:  start 0, stop 0 mA
+record_max_samples: 10000
+record_letter:      'A'
+unused 0x10:        [-1, -1, -1]
 calibration A:      [-6, -6, -6, -6, -6]
 calibration B:      [1002221, 1002221, 1002221, 1002221, 1002221,
                      1002221, 1002221, 1002221, 1002221, 1002221]
@@ -722,23 +748,32 @@ Returned with attribute 0x0200. The payload is either empty (no stored logs) or
 an array of 48-byte entries. A live device with three recordings returned a
 144-byte payload.
 
-An active recording appears in the catalog with zero sample count, duration,
-and final accumulators. These fields are populated together when recording
-stops. A device from which all recordings had been deleted returned the empty
+The recorder (V1.9.9) clears the entry at start (`0x000481b6`), writes the
+interval and the sample limit, and rewrites the entry every 16 samples
+(`0x000415aa`), so an active recording shows a count that lags by up to 15.
+At stop it writes the completion marker (`0x00048192`). Boot recovery
+(`0x00041118`) rescans flash for entries without the marker. Entries live in
+`record/data.r` on LittleFS. A device from which all recordings had been deleted returned the empty
 logical payload form.
 
 | Offset | Size | Type | Field | Description |
 |--------|------|------|-------|-------------|
 | 0x00 | 16 | char[] | filename | e.g., "A01.d" |
-| 0x10 | 2 | u16 | unknown | |
+| 0x10 | 1 | u8 | completion_marker | `0x45` once the recording stopped; 0 while active |
+| 0x11 | 1 | u8 | interval_s | Sample interval in seconds (timer = value × 1000 ms) |
 | 0x12 | 2 | u16 | sample_count | Number of samples |
-| 0x14 | 2 | u16 | interval_ms | Sample interval |
-| 0x16 | 2 | u16 | flags | |
-| 0x18 | 4 | u32 | duration_seconds | Elapsed time from first to last sample |
+| 0x14 | 2 | u16 | max_samples | Sample limit copied from settings-A `0x08` |
+| 0x16 | 2 | u16 | unused | Never written; 0 |
+| 0x18 | 4 | u32 | duration_seconds | count × interval when last updated |
 | 0x1C | 4 | i32 | final_charge_uah | Matches the final sample accumulator |
 | 0x20 | 4 | i32 | final_energy_uwh | Matches the final sample accumulator |
-| 0x24 | 4 | u32 | data_offset | Offset from `0x98100000` |
-| 0x28 | 8 | bytes | reserved | Observed as zero |
+| 0x24 | 4 | u32 | data_offset | Offset from `0x98100000`: previous offset + count × 16 + 0x100, rounded up to 0x100 (`0x00040fbc`) |
+| 0x28 | 8 | bytes | unused | Never written; zero from the memset at start |
+
+The entry `… 45 0a 0902 1027 0000 50140000 …` (`reading_logs0.11`) reads:
+finished, 10 s, 521 samples, limit 10000, 5200 s. Older readings of
+`0x0A45` as one word and of `0x2710` as a 10 000 ms interval matched only
+because the interval was 10 s and the limit 10000.
 
 See [Offline Logs](features/offline_logs.md) for download protocol.
 

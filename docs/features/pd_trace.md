@@ -27,40 +27,49 @@ seconds even though the underlying device uptime has millisecond resolution.
 
 ## Type-C State Queue
 
-Firmware contains the state names in numeric order from an explicit
-`Disabled = 0` entry. All names through `0x24` are therefore mapped. A producer
-also emits `0x25`, but no corresponding name is present; it remains unknown.
+**Firmware-derived (V1.9.9), observed.** `0x0000abb8` stores the new state
+at `pd+0x23` and queues it with the uptime in seconds. The display code
+(`0x00047f72`) converts it to a name through `0x0001ce8c`, which indexes a
+table of 38 string pointers at image offset `0x00069d10` (runtime
+`0x0006dd10`). The table order, not the order of the strings in the blob at
+`0x0006a6a2`, gives the codes:
 
 | Code | Firmware name | Code | Firmware name |
 |------|---------------|------|---------------|
-| `0x00` | Disabled | `0x13` | AttachWaitLightningPlug |
-| `0x01` | DelayUnattached | `0x14` | AttachedDebSink |
-| `0x02` | AttachedResistance | `0x15` | AttachWaitDebSink |
-| `0x03` | TryResistance | `0x16` | TryWaitDebSink |
-| `0x04` | AttachedDebSource | `0x17` | AttachedSink |
-| `0x05` | UnattachedDebSource | `0x18` | AttachWaitSink |
-| `0x06` | AttachWaitDebSource | `0x19` | TryWaitSink |
-| `0x07` | TryDebSource | `0x1A` | TrySink |
-| `0x08` | AttachedSource | `0x1B` | DebugAccessorySink |
-| `0x09` | UnattachedSource | `0x1C` | AttachedMonitor |
-| `0x0A` | AttachWaitSource | `0x1D` | AttachWaitMonitor |
-| `0x0B` | TryWaitSource | `0x1E` | Cable Cross |
-| `0x0C` | TrySource | `0x1F` | CablePlugShortCircuit |
-| `0x0D` | DebugAccessorySource | `0x20` | ErrorRecovery |
-| `0x0E` | AttachedCable | `0x21` | PoweredAccessory |
-| `0x0F` | IllegalCable | `0x22` | UnsupportedAccessory |
-| `0x10` | AttachWaitCable | `0x23` | AudioAccessory |
-| `0x11` | AttachWaitMonitorDefective | `0x24` | AttachWaitAccessory |
-| `0x12` | AttachedLightningPlug | `0x25` | Unknown |
+| `0x00` | Disabled | `0x13` | TrySink |
+| `0x01` | ErrorRecovery | `0x14` | TryWaitSource |
+| `0x02` | Unattached | `0x15` | AudioAccessory |
+| `0x03` | AttachWaitSink | `0x16` | DebugAccessorySource |
+| `0x04` | AttachedSink | `0x17` | AttachWaitAccessory |
+| `0x05` | AttachWaitMonitor | `0x18` | PoweredAccessory |
+| `0x06` | AttachWaitMonitorDefective | `0x19` | UnsupportedAccessory |
+| `0x07` | AttachedMonitor | `0x1A` | DelayUnattached |
+| `0x08` | AttachWaitCable | `0x1B` | UnattachedSource |
+| `0x09` | AttachedCable | `0x1C` | DebugAccessorySink |
+| `0x0A` | AttachWaitLightningPlug | `0x1D` | AttachWaitDebSink |
+| `0x0B` | AttachedLightningPlug | `0x1E` | AttachedDebSink |
+| `0x0C` | TryResistance | `0x1F` | AttachWaitDebSource |
+| `0x0D` | AttachedResistance | `0x20` | AttachedDebSource |
+| `0x0E` | CablePlugShortCircuit | `0x21` | TryDebSource |
+| `0x0F` | AttachWaitSource | `0x22` | TryWaitDebSink |
+| `0x10` | AttachedSource | `0x23` | UnattachedDebSource |
+| `0x11` | TrySource | `0x24` | IllegalCable |
+| `0x12` | TryWaitSink | `0x25` | Cable Cross |
 
-The `Deb` spelling is preserved from the firmware strings rather than expanded
-speculatively.
+This is ON Semiconductor's FUSB30x `ConnectionState` with monitor, cable,
+Lightning and resistance states added; `0x00`-`0x04` match the reference
+header exactly. `0x0001ce8c` bounds the index at `0x98` although the table
+has 38 entries. The `Deb` spelling and "Cable Cross" are kept as the firmware
+spells them.
 
-Code `0x25` is emitted by a short handler reached from the attached-source poll
-path after a delayed CC ADC recheck. The handler toggles two low-level Type-C
-controls, but neither the ordered string table nor another independent symbol
-provides a semantic state name. Naming it from that behavior alone would be
-speculative, so consumers must continue to preserve it as unknown.
+Recorded traces agree: a phone disconnect gives `0x02` Unattached, and a
+connect gives `0x12, 0x05, 0x07` (TryWaitSink, AttachWaitMonitor,
+AttachedMonitor). Producers in V1.9.9 emit 1, 2, 3, 4, 5, 7, 8, 9, `0x0A`,
+`0x0B`, `0x12` and `0x25`.
+
+An earlier revision of this page listed the names in blob order, which put
+AttachedResistance at `0x02` and left `0x25` unnamed. km003c-rs used that
+order until its PR #71.
 
 ## Protocol Event Queue
 
@@ -84,6 +93,26 @@ response. Other values, including observed states `0x52` and `0x76..0x78`, must
 remain lossless unknown values until their complete state semantics can be
 established rather than guessed from isolated transitions.
 
+**Likely names (V1.9.9 dispatcher compared with ON Semi's PD3 headers).**
+The dispatcher at `0x0000ced4` (a `tbh` over 1-`0x3C`, then a second table
+over `0x76`-`0x8A`) behaves like FUSB30x `PolicyState_t` for `0x00`-`0x3A`:
+
+- `0x01` runs ErrorRecovery.
+- `0x02`-`0x18` (source states) and `0x19` (SinkHardReset) fall to the
+  default handler `0x00006f28`, which moves to state 3, as the reference
+  does for an invalid state.
+- `0x00007138` picks `0x0F` (SourceReady) or `0x24` (SinkReady) by power
+  role. The UI's "Ready" check uses `0x24`.
+- `0x25` sends Sink_Capabilities (SinkGiveSinkCap).
+- `0x28` (SinkGiveSourceCap) goes straight to `0x36` (NotSupported).
+- `0x3A` sends a 24-byte Vendor_Defined message (GiveVdm).
+
+`0x3B` and `0x3C` have their own handlers and `0x3D`-`0x75` share the
+generic VDM handler, so KM003C diverges from the reference from `0x3B` on.
+`0x52` is a VDM-engine state. `0x76`-`0x7D` and `0x84`-`0x8A` are KM003C
+additions. These names are not in the firmware and stay unconfirmed;
+km003c-rs keeps the queue's values numeric.
+
 ## Firmware Locations
 
 | Address | Name | Purpose |
@@ -97,7 +126,9 @@ established rather than guessed from isolated transitions.
 | `0x00008900` | `process_received_pd_message` | Emits receive markers `0x82` and `0x83` |
 | `0x0000CDB2` | `reset_pd_protocol` | Selects protocol state `0x00` while detaching |
 | `0x0000CED4` | `run_pd_protocol_state_machine` | Dispatches internal protocol-engine states |
-| `0x0006A6A2` | Type-C name table | Ordered state names beginning with `Disabled = 0` |
+| `0x0001CE8C` | Type-C state name lookup | Indexes the pointer table |
+| `0x00069D10` | Type-C name pointer table | 38 pointers; the code order |
+| `0x0006A6A2` | Type-C name strings | Blob of the names, not in code order |
 
 ## Hardware Validation
 

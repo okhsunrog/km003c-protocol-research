@@ -26,15 +26,15 @@ The main USB command processor at `0x0004eaf0` uses a switch on `command_type & 
 |---------|-----|---------|-------|
 | Connect | 0x02 | Inline | Returns Accept (0x05) |
 | GetData | 0x0C | `handle_get_data` | Builds ADC/PD/Settings responses |
-| GetFile | 0x0D | FUN_00042c4a | File-transfer command |
+| GetFile | 0x0D | FUN_00042c4a | Attribute bit 0: the LogMetadata catalog, prefixed by a raw u32 word count (entries × 12) instead of a packet header; otherwise an empty PutData. Only after Connect |
 | StartGraph | 0x0E | Inline | Starts streaming |
 | StopGraph | 0x0F | Inline | Stops streaming |
-| PdEnable | 0x10 | Inline | Enable PD monitoring |
-| PdDisable | 0x11 | Inline | Disable PD monitoring |
+| EnablePdMonitor | 0x10 | `0x0004ec88` | Sets the monitor session flag; attribute 1 flushes the PD event ring, ≥2 selects a UFCS mode |
+| DisablePdMonitor | 0x11 | `0x0004ecac` | Clears the flag; UFCS mode back to 5 |
 | MemoryRead | 0x44 | `handle_memory_read` | Memory read with validation |
 | SettingsBatch | 0x48 | `handle_settings_batch` | Executes nested settings operations |
 | FlashWrite | 0x4A | Inline | Requires auth level > 0 |
-| Command 0x4B | 0x4B | `handle_memory_read` | Memory-style read with 0x98000000 offset |
+| Command 0x4B | 0x4B | `handle_memory_read` | External-flash read: address + `0x98000000` (QSPI XIP window), without 0x44's calibration redirect |
 | StreamingAuth | 0x4C | `aes128_ecb_decrypt` | AES authentication |
 | PrivilegedSettingsBatch | 0x4D | `handle_settings_batch` | Same payload as 0x48; requires auth level 2 |
 
@@ -239,16 +239,13 @@ if ((uint)(address - 0x3000c00) >> 7 < 3) {  // 0x3000c00-0x3000dff
 
 ## Response Building
 
-### Error Code Mapping (FUN_0000ced4)
+### PD Policy Engine Dispatcher (FUN_0000ced4)
 
-```c
-switch(error_code & 0x1f) {
-    case 7:  response = 0x26; break;
-    case 8:  response = 0x27; break;  // NOT_READABLE
-    case 9:  response = 0x29; break;
-    // ...
-}
-```
+Earlier revisions of this page described `0x0000ced4` as an error-code map.
+It is the PD policy engine's state dispatcher: it reads the protocol state at
+`pd+0x28` and dispatches states 1-`0x3C` through a `tbh` table
+(`0x0000cee4`), with a second table for `0x76`-`0x8A`. See
+[USB PD State Trace](../features/pd_trace.md#protocol-event-queue).
 
 ### MemoryRead Data
 
@@ -396,7 +393,7 @@ a PutData header with no logical packets.
 | 0x00000fb0 | `aes128_ecb_decrypt` | Decrypt incoming protocol data |
 | 0x00001090 | `aes128_ecb_encrypt` | Encrypt outgoing memory data |
 | 0x00017c88 | `crc32_hardware` | Hardware CRC-32/ISO-HDLC |
-| 0x0000ced4 | error_map | Error code to response |
+| 0x0000ced4 | `run_pd_protocol_state_machine` | PD policy engine state dispatcher |
 | 0x0004a00c | `get_uptime_ms` | 64-bit millisecond uptime tick |
 | 0x00014180 | AdcQueue producer | Stamps samples with the low tick word |
 | 0x0000b548 | PD status record writer | Connect, disconnect, reset, retry and receive-error records |
@@ -417,14 +414,14 @@ a PutData header with no logical packets.
 
 ---
 
-## Command 0x4B: Offset Memory Read
+## Command 0x4B: External Flash Read
 
-Similar to 0x44 but adds base offset:
-
-```c
-case 0x4b:
-    address = requested_address + 0x98000000;
-    FUN_00042cac(address, size, param3, param4);
-```
-
-Maps 0x00000000 → 0x98000000, likely for specific memory region access.
+Same AES payload as 0x44 (address, size, `0xFFFFFFFF`, CRC). The handler
+calls `0x00042cac` with address + `0x98000000` (`0x0004ed64`) and skips 0x44's
+calibration-region redirect. `0x98000000` is the HC32F460 QSPI XIP window:
+the flash read routine `0x000094e0` copies from offset + `0x98000000`, and the
+QSPI controller registers sit at `0x9C000000`. Offline-log samples live at
+external-flash offset `0x100000` + data_offset (`0x0001c4d4`, limit
+`0x2FFFFE`), so 0x4B with `0x00100000 + off` reads the same bytes as 0x44 with
+`0x98100000 + off`. Offsets up to `0x3D0900` are readable; from `0x68000000`
+up the sum wraps to low addresses.
